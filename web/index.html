@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LearnChain · 学习积分与激励系统</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark">LC</span>
+      <span>LearnChain</span>
+      <span class="brand-sub">学习积分与激励系统</span>
+    </div>
+    <div class="network-pill">● Hardhat 本地测试链 · 31337</div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-copy">
+        <div class="eyebrow">SMART CONTRACT DEMO / 学习积分与激励系统</div>
+        <h1>完成任务，获得积分，兑换学习奖励</h1>
+        <p>
+          学员提交完成凭证，管理员核验后发放积分，学员使用积分兑换奖励。
+          权限控制、重复领取校验、余额扣减与失败回滚均由本地链上合约执行。
+        </p>
+        <div class="flow" aria-label="业务流程">
+          <span>提交学习凭证</span><i>→</i>
+          <span>管理员核验</span><i>→</i>
+          <span>发放积分</span><i>→</i>
+          <span>兑换奖励</span>
+        </div>
+      </div>
+
+      <aside class="account-card" aria-label="当前操作账户">
+        <label class="field-label" for="account-select">当前操作账户</label>
+        <select id="account-select" aria-label="当前操作账户"></select>
+        <div class="account-meta">
+          <span id="account-role">—</span>
+          <code id="account-address">—</code>
+        </div>
+        <div class="stats">
+          <div class="stat"><span>我的积分</span><strong id="my-balance">—</strong></div>
+          <div class="stat"><span>已完成任务</span><strong id="my-completed">—</strong></div>
+          <div class="stat"><span>兑换记录</span><strong id="my-redemptions">—</strong></div>
+        </div>
+        <button id="refresh-btn" type="button" class="ghost">刷新链上状态</button>
+      </aside>
+    </section>
+
+    <div id="status" class="status info" role="status" aria-live="polite">正在连接本地 Hardhat 节点…</div>
+
+    <section class="grid main-grid">
+      <article class="card">
+        <div class="card-head">
+          <h2>学习任务</h2>
+          <span class="hint">学员提交凭证 → 管理员确认发放</span>
+        </div>
+        <div id="tasks" class="list"><div class="empty">正在读取链上任务…</div></div>
+      </article>
+
+      <div class="stack">
+        <article class="card">
+          <div class="card-head">
+            <h2>兑换奖励</h2>
+            <span class="hint">余额足够即可兑换（模拟奖励）</span>
+          </div>
+          <div id="rewards" class="list"><div class="empty">正在读取链上奖励…</div></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2>管理员操作</h2>
+            <span class="hint">仅管理员账户可成功执行</span>
+          </div>
+
+          <form id="create-task-form" class="action-form">
+            <div class="form-title">创建学习任务</div>
+            <div class="form-grid">
+              <input id="task-id" placeholder="任务编号，如 TASK-C" value="TASK-C" required />
+              <input id="task-title" placeholder="任务名称" value="课程复习打卡" required />
+              <input id="task-reward" type="number" min="1" step="1" value="80" required aria-label="奖励积分" />
+            </div>
+            <button type="submit" class="primary">创建任务 createTask()</button>
+          </form>
+
+          <form id="create-reward-form" class="action-form">
+            <div class="form-title">创建兑换奖励</div>
+            <div class="form-grid">
+              <input id="reward-id" placeholder="奖励编号，如 REWARD-C" value="REWARD-C" required />
+              <input id="reward-name" placeholder="奖励名称" value="学习文具礼包" required />
+              <input id="reward-cost" type="number" min="1" step="1" value="60" required aria-label="兑换积分" />
+            </div>
+            <button type="submit" class="secondary">创建奖励 createReward()</button>
+          </form>
+        </article>
+      </div>
+    </section>
+
+    <section class="grid lower-grid">
+      <article class="card">
+        <div class="card-head">
+          <h2>链上事件</h2>
+          <span class="hint">来自合约日志（最新在前）</span>
+        </div>
+        <div id="events" class="events"><div class="empty">正在读取事件…</div></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h2>权限与流程说明</h2>
+          <span class="hint">切换账户可验证正常与异常流程</span>
+        </div>
+        <ol class="notes">
+          <li><b>学员</b>：切换到 Alice 或 Bob，在任务卡片中填写学习凭证说明并提交，不能自行发放积分。</li>
+          <li><b>管理员</b>：切换到管理员账户，在待核验的学员记录上点击“确认发放”或“驳回”。</li>
+          <li><b>兑换</b>：切换到学员账户，点击奖励卡片中的“兑换奖励”；余额不足会被合约拒绝。</li>
+          <li><b>权限测试</b>：切换到学员或外部账户后尝试管理员操作，可观察链上 revert 原因。</li>
+        </ol>
+        <div class="source-note"><span>合约文件：</span><code>contracts/LearningPoints.sol</code></div>
+      </article>
+    </section>
+
+    <footer>
+      <span>教学演示 · 使用虚构学员、任务与模拟奖励 · 所有交易仅在本地 Hardhat 测试链执行</span>
+      <span id="contract-address">合约地址：—</span>
+    </footer>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
