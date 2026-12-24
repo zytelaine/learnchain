@@ -9,6 +9,7 @@ const elements = {
   myRedemptions: document.getElementById("my-redemptions"),
   refreshBtn: document.getElementById("refresh-btn"),
   status: document.getElementById("status"),
+  transactionStatus: document.getElementById("transaction-status"),
   tasks: document.getElementById("tasks"),
   rewards: document.getElementById("rewards"),
   events: document.getElementById("events"),
@@ -31,6 +32,8 @@ const state = {
   signers: new Map(),
   selectedIndex: 0,
   busy: false,
+  loading: true,
+  refreshVersion: 0,
   view: null,
 };
 
@@ -79,6 +82,21 @@ function setStatus(message, kind = "info") {
   elements.status.className = `status ${kind}`;
 }
 
+function setTransactionStatus(message, kind = "info") {
+  elements.transactionStatus.hidden = false;
+  elements.transactionStatus.textContent = message;
+  elements.transactionStatus.className = `status ${kind}`;
+}
+
+function updateControls() {
+  const ready = !state.busy && !state.loading && state.write &&
+    state.view?.selectedAccount.index === state.selectedIndex;
+  document.querySelectorAll("button").forEach((button) => {
+    button.disabled = button === elements.refreshBtn ? state.busy : !ready;
+  });
+  elements.accountSelect.disabled = state.busy;
+}
+
 function appendChildren(node, children) {
   for (const child of children) {
     if (child === null || child === undefined || child === false) continue;
@@ -113,80 +131,128 @@ function h(tag, props = {}, ...children) {
 }
 
 async function runTx(label, action) {
-  if (state.busy) return;
+  if (state.busy || state.loading || !state.write ||
+      state.view?.selectedAccount.index !== state.selectedIndex) return;
   state.busy = true;
-  document.body.classList.add("busy");
+  const writer = state.write;
+  const account = state.view.selectedAccount;
+  updateControls();
   try {
-    setStatus(`${label}：等待本地账户签名并发送交易…`, "info");
-    const tx = await action();
-    setStatus(`${label}：交易 ${shortHash(tx.hash)} 已提交，等待区块确认…`, "info");
-    const receipt = await tx.wait();
-    await refresh();
-    setStatus(`${label} 成功 · 区块 ${receipt.blockNumber} · 交易 ${shortHash(receipt.hash)}`, "ok");
-  } catch (error) {
-    setStatus(`${label} 失败：${errorText(error)}`, "error");
+    let receipt;
+    try {
+      setTransactionStatus(`${label}（${account.label}）：等待本地账户签名并发送交易…`);
+      const tx = await action(writer);
+      setTransactionStatus(`${label}：交易 ${tx.hash} 已提交，等待区块确认…`);
+      receipt = await tx.wait();
+    } catch (error) {
+      setTransactionStatus(`${label} 失败：${errorText(error)}`, "error");
+      return;
+    }
+
+    // Keep the confirmed receipt visible independently of subsequent reads.
+    setTransactionStatus(
+      `${label} 成功 · ${account.label} · 区块 ${receipt.blockNumber} · 交易 ${receipt.hash}`,
+      "ok",
+    );
+    try {
+      if (await refresh()) setStatus("交易已确认，已刷新链上状态。", "ok");
+    } catch (error) {
+      setStatus(`交易已确认，但状态读取失败：${errorText(error)}。请点击“重新读取状态”，无需重复提交交易。`, "error");
+    }
   } finally {
     state.busy = false;
-    document.body.classList.remove("busy");
+    updateControls();
   }
 }
 
 async function refresh() {
+  const version = ++state.refreshVersion;
   const contract = state.read;
   const selectedAccount =
     state.config.accounts.find((account) => account.index === state.selectedIndex) ??
     state.config.accounts[0];
   const selectedAddress = selectedAccount.address;
   const selectedKey = selectedAddress.toLowerCase();
+  const isCurrent = () => version === state.refreshVersion &&
+    selectedAccount.index === state.selectedIndex;
 
-  const [taskIds, rewardIds, admin] = await Promise.all([
-    contract.getTaskIds(),
-    contract.getRewardIds(),
-    contract.admin(),
-  ]);
+  state.loading = true;
+  state.view = null;
+  state.write = null;
+  elements.accountRole.textContent = selectedAccount.label;
+  elements.accountAddress.textContent = shortAddress(selectedAddress);
+  elements.accountAddress.title = selectedAddress;
+  elements.myBalance.textContent = "—";
+  elements.myCompleted.textContent = "—";
+  elements.myRedemptions.textContent = "—";
+  elements.tasks.replaceChildren(h("div", { class: "empty" }, "正在读取链上任务…"));
+  elements.rewards.replaceChildren(h("div", { class: "empty" }, "正在读取链上奖励…"));
+  updateControls();
 
-  const tasks = [];
-  for (const taskId of taskIds) {
-    const [title, reward] = await contract.tasks(taskId);
-    const submissions = {};
-    for (const student of state.config.students) {
-      const [proofHash, submitted, approved] = await contract.getSubmission(student.address, taskId);
-      submissions[student.address.toLowerCase()] = { proofHash, submitted, approved };
+  try {
+    const [taskIds, rewardIds, admin] = await Promise.all([
+      contract.getTaskIds(),
+      contract.getRewardIds(),
+      contract.admin(),
+    ]);
+
+    const tasks = [];
+    for (const taskId of taskIds) {
+      const [title, reward] = await contract.tasks(taskId);
+      const submissions = {};
+      for (const student of state.config.students) {
+        const [proofHash, submitted, approved] = await contract.getSubmission(student.address, taskId);
+        submissions[student.address.toLowerCase()] = { proofHash, submitted, approved };
+      }
+      tasks.push({ id: taskId, title, reward, submissions });
     }
-    tasks.push({ id: taskId, title, reward, submissions });
-  }
 
-  const rewards = [];
-  for (const rewardId of rewardIds) {
-    const [name, cost] = await contract.rewards(rewardId);
-    const counts = {};
-    for (const student of state.config.students) {
-      counts[student.address.toLowerCase()] = await contract.getRedemptionCount(student.address, rewardId);
+    const rewards = [];
+    for (const rewardId of rewardIds) {
+      const [name, cost] = await contract.rewards(rewardId);
+      const counts = {};
+      for (const student of state.config.students) {
+        counts[student.address.toLowerCase()] = await contract.getRedemptionCount(student.address, rewardId);
+      }
+      rewards.push({ id: rewardId, name, cost, counts });
     }
-    rewards.push({ id: rewardId, name, cost, counts });
+
+    const balance = await contract.getBalance(selectedAddress);
+    const redemptionHistory = await contract.getRedemptions(selectedAddress);
+    const isStudent = selectedAccount.role === "student";
+    let completedCount = null;
+    if (isStudent) {
+      completedCount = tasks.filter((task) => task.submissions[selectedKey]?.approved).length;
+    }
+
+    if (!isCurrent()) return false;
+    state.view = {
+      tasks,
+      rewards,
+      balance,
+      completedCount,
+      redemptionCount: redemptionHistory.length,
+      admin,
+      selectedAccount,
+      selectedAddress,
+    };
+
+    state.write = contract.connect(state.signers.get(selectedAccount.index));
+    render();
+    updateControls();
+    await refreshEvents(version);
+    return isCurrent();
+  } catch (error) {
+    if (!isCurrent()) return false;
+    state.view = null;
+    state.write = null;
+    throw error;
+  } finally {
+    if (isCurrent()) {
+      state.loading = false;
+      updateControls();
+    }
   }
-
-  const balance = await contract.getBalance(selectedAddress);
-  const redemptionHistory = await contract.getRedemptions(selectedAddress);
-  const isStudent = selectedAccount.role === "student";
-  let completedCount = null;
-  if (isStudent) {
-    completedCount = tasks.filter((task) => task.submissions[selectedKey]?.approved).length;
-  }
-
-  state.view = {
-    tasks,
-    rewards,
-    balance,
-    completedCount,
-    redemptionCount: redemptionHistory.length,
-    admin,
-    selectedAccount,
-    selectedAddress,
-  };
-
-  render();
-  await refreshEvents();
 }
 
 function render() {
@@ -240,8 +306,8 @@ function renderTasks() {
                   type: "button",
                   class: "mini primary",
                   onclick: () =>
-                    runTx(`确认发放（${student.label}）`, () =>
-                      state.write.grantPoints(student.address, task.id),
+                    runTx(`确认发放（${student.label}）`, (writer) =>
+                      writer.grantPoints(student.address, task.id),
                     ),
                 },
                 "确认发放",
@@ -252,8 +318,8 @@ function renderTasks() {
                   type: "button",
                   class: "mini outline",
                   onclick: () =>
-                    runTx(`驳回提交（${student.label}）`, () =>
-                      state.write.rejectSubmission(student.address, task.id, "凭证未通过核验"),
+                    runTx(`驳回提交（${student.label}）`, (writer) =>
+                      writer.rejectSubmission(student.address, task.id, "凭证未通过核验"),
                     ),
                 },
                 "驳回",
@@ -303,7 +369,7 @@ function renderTasks() {
             const proofHash = description
               ? ethers.id(description)
               : ethers.id(`${task.id}:${view.selectedAddress}:${Date.now()}`);
-            runTx("提交任务凭证", () => state.write.submitCompletion(task.id, proofHash));
+            runTx("提交任务凭证", (writer) => writer.submitCompletion(task.id, proofHash));
           },
         },
         "提交完成 submitCompletion()",
@@ -383,7 +449,7 @@ function renderRewards() {
           {
             type: "button",
             class: "small secondary",
-            onclick: () => runTx("兑换奖励", () => state.write.redeemPoints(reward.id)),
+            onclick: () => runTx("兑换奖励", (writer) => writer.redeemPoints(reward.id)),
           },
           "兑换奖励 redeemPoints()",
         ),
@@ -422,7 +488,7 @@ function describeEvent(name, args) {
   }
 }
 
-async function refreshEvents() {
+async function refreshEvents(version) {
   try {
     const contract = state.read;
     const fromBlock = state.config.blockNumber ?? 0;
@@ -437,6 +503,7 @@ async function refreshEvents() {
     const logs = (
       await Promise.all(filters.map((filter) => contract.queryFilter(filter, fromBlock, "latest")))
     ).flat();
+    if (version !== state.refreshVersion) return;
     logs.sort((a, b) => b.blockNumber - a.blockNumber || Number(b.index ?? 0) - Number(a.index ?? 0));
 
     const parsed = [];
@@ -481,6 +548,7 @@ async function refreshEvents() {
     );
     elements.events.replaceChildren(...items);
   } catch (error) {
+    if (version !== state.refreshVersion) return;
     elements.events.replaceChildren(
       h("div", { class: "empty" }, `事件读取失败：${errorText(error)}`),
     );
@@ -500,23 +568,27 @@ function parsePositiveInteger(rawValue, fieldName) {
 
 function bindEvents() {
   elements.accountSelect.addEventListener("change", async () => {
+    if (state.busy) {
+      elements.accountSelect.value = String(state.selectedIndex);
+      return;
+    }
     state.selectedIndex = Number(elements.accountSelect.value);
-    state.write = state.read.connect(state.signers.get(state.selectedIndex));
     const account = state.config.accounts.find((item) => item.index === state.selectedIndex);
     setStatus(`已切换为 ${account?.label ?? "当前账户"}，正在刷新链上状态…`, "info");
     try {
-      await refresh();
-      setStatus(`当前操作账户：${account?.label ?? "当前账户"}（${shortAddress(account.address)}）`, "ok");
+      if (await refresh()) {
+        setStatus(`当前操作账户：${account?.label ?? "当前账户"}（${shortAddress(account.address)}）`, "ok");
+      }
     } catch (error) {
       setStatus(`刷新失败：${errorText(error)}`, "error");
     }
   });
 
   elements.refreshBtn.addEventListener("click", async () => {
+    if (state.busy) return;
     setStatus("正在刷新链上状态…", "info");
     try {
-      await refresh();
-      setStatus("已刷新链上状态。", "ok");
+      if (await refresh()) setStatus("已刷新链上状态。", "ok");
     } catch (error) {
       setStatus(`刷新失败：${errorText(error)}`, "error");
     }
@@ -537,7 +609,7 @@ function bindEvents() {
       setStatus(`创建学习任务失败：${error.message}`, "error");
       return;
     }
-    await runTx("创建学习任务", () => state.write.createTask(ethers.id(rawId), title, reward));
+    await runTx("创建学习任务", (writer) => writer.createTask(ethers.id(rawId), title, reward));
   });
 
   elements.createRewardForm.addEventListener("submit", async (event) => {
@@ -555,11 +627,12 @@ function bindEvents() {
       setStatus(`创建兑换奖励失败：${error.message}`, "error");
       return;
     }
-    await runTx("创建兑换奖励", () => state.write.createReward(ethers.id(rawId), name, cost));
+    await runTx("创建兑换奖励", (writer) => writer.createReward(ethers.id(rawId), name, cost));
   });
 }
 
 async function init() {
+  updateControls();
   try {
     const response = await fetch("/config.json", { cache: "no-store" });
     if (!response.ok) {
@@ -580,15 +653,15 @@ async function init() {
       elements.accountSelect.append(option);
     }
     elements.accountSelect.value = String(state.selectedIndex);
-    state.write = state.read.connect(state.signers.get(state.selectedIndex));
     elements.contractAddress.textContent = `合约地址：${config.address}`;
 
     bindEvents();
-    await refresh();
-    setStatus(
-      "已连接本地 Hardhat 节点。可切换账户体验提交凭证、管理员核验、积分兑换与权限拒绝流程。",
-      "ok",
-    );
+    if (await refresh()) {
+      setStatus(
+        "已连接本地 Hardhat 节点。可切换账户体验提交凭证、管理员核验、积分兑换与权限拒绝流程。",
+        "ok",
+      );
+    }
   } catch (error) {
     setStatus(
       `初始化失败：${errorText(error)}。请确认已通过 npm run web 或启动脚本运行演示服务。`,

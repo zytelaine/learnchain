@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "build": "hardhat build",
-    "test": "hardhat test",
+    "test": "hardhat test && npm run test:web",
+    "test:web": "node --test tests/*.test.mjs",
     "test:mocha": "hardhat test mocha",
     "demo": "hardhat build && node scripts/demo.mjs",
     "web": "hardhat build && node scripts/web-server.mjs",

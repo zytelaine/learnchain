@@ -45,11 +45,12 @@
           <div class="stat"><span>已完成任务</span><strong id="my-completed">—</strong></div>
           <div class="stat"><span>兑换记录</span><strong id="my-redemptions">—</strong></div>
         </div>
-        <button id="refresh-btn" type="button" class="ghost">刷新链上状态</button>
+        <button id="refresh-btn" type="button" class="ghost">重新读取状态</button>
       </aside>
     </section>
 
     <div id="status" class="status info" role="status" aria-live="polite">正在连接本地 Hardhat 节点…</div>
+    <div id="transaction-status" class="status info" role="status" aria-live="polite" hidden></div>
 
     <section class="grid main-grid">
       <article class="card">
