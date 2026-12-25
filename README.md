@@ -57,6 +57,8 @@
 ```text
 contracts/LearningPoints.sol          主合约
 test/LearningPoints.ts                Hardhat + Mocha 自动化测试
+test/Deployment.ts                    部署复用与状态保留回归测试
+tests/web.test.mjs                     前端异步状态与交易反馈回归测试
 ignition/modules/LearningPoints.ts    Hardhat Ignition 部署模块
 scripts/demo.mjs                      命令行演示脚本
 scripts/web-server.mjs                本地网页演示服务
@@ -79,8 +81,11 @@ docs/project-requirements-and-proposal.md  需求分析与方案文档
 # 安装依赖
 npm.cmd install
 
-# 编译并运行自动化测试（17 个用例）
+# 编译并运行全部测试（23 个合约/部署用例 + 7 个前端用例）
 npm.cmd test
+
+# 单独运行前端回归测试（无需启动本地节点）
+npm.cmd run test:web
 
 # TypeScript 类型检查
 npm.cmd run typecheck
@@ -113,6 +118,10 @@ npm.cmd run web
 4. 切换到 **Alice** 或 **外部账户** 尝试“创建任务”，合约会以 `Only admin` 拒绝，页面状态栏显示失败原因。
 5. 页面下方“链上事件”实时展示 `TaskCreated`、`SubmissionRecorded`、`PointsGranted`、`PointsRedeemed` 等合约日志。
 
+切换账户或读取状态期间，交易按钮会暂时禁用；交易发送到确认期间，账户切换也会禁用。交易结果独立显示完整交易编号；若交易已确认但后续读取失败，可点击“重新读取状态”，该按钮只读取数据，不会重新发送交易。
+
+网页服务重启时，若原 Hardhat 节点仍在运行，会校验并复用已有合约，保留任务、积分和兑换记录。若同时停止并重新启动 Hardhat 节点，内存链状态会重置；`.demo/deployment.json` 仅记录部署位置，不是链数据备份。
+
 ## 使用 Hardhat Ignition 部署
 
 先在一个终端启动本地节点：
@@ -130,6 +139,11 @@ npm.cmd run web
 `npm.cmd run demo` 与 `npm.cmd run web` 会通过脚本自动检测或启动本地节点并直接部署合约，无需手动执行上述命令。
 
 ## 测试覆盖
+
+`npm test` 依次运行 23 个 Hardhat/Mocha 用例和 7 个 Node.js 前端回归用例。
+
+- `test/Deployment.ts`：覆盖重新加载后的同地址复用及业务数据保留、链上代码缺失/变化、管理员或链不匹配、RPC 读取失败时不重新部署。
+- `tests/web.test.mjs`：使用 DOM/RPC 测试适配器模拟请求乱序、过期请求失败、读取失败重试、过期事件响应、确认后读取失败、交易期间锁定账户及重复提交、合约拒绝后的控件恢复；不依赖真实浏览器或网络时序。
 
 `test/LearningPoints.ts` 共 17 个测试，覆盖：
 

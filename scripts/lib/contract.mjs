@@ -1,5 +1,5 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { Contract, ContractFactory } from "ethers";
 import { DEMO_DIR, projectRoot } from "./hardhat-node.mjs";
 
@@ -24,31 +24,54 @@ export async function deployNew(provider, signer) {
   return { address, blockNumber: receipt.blockNumber, contract, artifact };
 }
 
-export async function loadOrDeploy(provider, signer) {
-  const artifact = await loadArtifact();
-
-  try {
-    const previous = JSON.parse(await readFile(DEPLOYMENT_PATH, "utf8"));
-    if (previous.address && (await provider.getCode(previous.address)) === artifact.deployedBytecode) {
-      const contract = new Contract(previous.address, artifact.abi, signer);
-      return {
-        address: previous.address,
-        blockNumber: previous.blockNumber ?? 0,
-        contract,
-        artifact,
-        reused: true,
-      };
+// Solidity fills these compiler-provided ranges with constructor values.
+// Compare the remaining runtime code, then validate this contract's admin below.
+function matchesRuntime(code, artifact) {
+  if (code === "0x" || code.length !== artifact.deployedBytecode.length) return false;
+  const normalize = (value) => {
+    const bytes = value.slice(2).toLowerCase().match(/../g);
+    for (const { start, length } of Object.values(artifact.immutableReferences ?? {}).flat()) {
+      bytes.fill("00", start, start + length);
     }
-  } catch {
-    // Missing or stale deployment state falls through to a fresh deployment.
+    return bytes.join("");
+  };
+  return normalize(code) === normalize(artifact.deployedBytecode);
+}
+
+export async function loadOrDeploy(provider, signer, deploymentPath = DEPLOYMENT_PATH) {
+  const artifact = await loadArtifact();
+  const chainId = Number((await provider.getNetwork()).chainId);
+  let previous;
+  try {
+    previous = JSON.parse(await readFile(deploymentPath, "utf8"));
+  } catch (error) {
+    if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+  }
+
+  // RPC failures must propagate: a temporary read failure is not a reason to
+  // replace a healthy deployment and switch the demo to empty state.
+  if (previous?.address && previous.chainId === chainId) {
+    const code = await provider.getCode(previous.address);
+    if (matchesRuntime(code, artifact)) {
+      const contract = new Contract(previous.address, artifact.abi, signer);
+      if ((await contract.admin()).toLowerCase() === (await signer.getAddress()).toLowerCase()) {
+        return {
+          address: previous.address,
+          blockNumber: previous.blockNumber ?? 0,
+          contract,
+          artifact,
+          reused: true,
+        };
+      }
+    }
   }
 
   const deployed = await deployNew(provider, signer);
-  await mkdir(DEMO_DIR, { recursive: true });
+  await mkdir(dirname(deploymentPath), { recursive: true });
   await writeFile(
-    DEPLOYMENT_PATH,
+    deploymentPath,
     JSON.stringify(
-      { address: deployed.address, blockNumber: deployed.blockNumber, chainId: 31337 },
+      { address: deployed.address, blockNumber: deployed.blockNumber, chainId },
       null,
       2,
     ),
